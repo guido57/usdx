@@ -209,6 +209,14 @@ tr:hover {
   gap: 6px;
 }
 
+.ft8-temperature {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    white-space: nowrap;
+}
+
 #ft8 .ft8-field label {
   flex: none;
   white-space: nowrap;

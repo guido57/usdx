@@ -25,12 +25,14 @@
 #include "task_profilers.h"
 #include "ws_audiostream.h"
 #include "rgb.h"
+#include "fan.h"
 
 extern FT8_TX ft8tx; // declared in main.cpp
 extern FT8FreqOptimizer ft8FreqOptimizer; // declared in main.cpp
 extern QSOStats qsoStats; // declared in main.cpp 
 extern std::vector<FT8_TX::TxJob> txJobs; // declared in ft8_tx.cpp
 extern QueueHandle_t profilerMutex;
+extern Fan fan; // declared in main.cpp
 
 static WebServer server(80);
 static WebSocketsServer wsServer(8765);  // Default port; will be updated from UI settings
@@ -380,6 +382,8 @@ static void handleApiStatus() {
     doc["transport"] = ethUp ? "ETH" : "WIFI";
     doc["mode"] = (WiFi.getMode() & WIFI_STA) ? "STA" : "AP";
     doc["time_synced"] = timeSynced;
+    doc["cpu_temperature"] = fan.getTemperature();
+    doc["fan_on"] = fan.isOn();
 
     String out;
     serializeJson(doc, out);

@@ -27,6 +27,9 @@
 #include "ft8_consumer_module.h"
 #include "ws_audiostream.h"
 #include "rgb.h"
+#include "fan.h"
+
+Fan fan(14, 45, 40); // GPIO14 = FAN control pin, highTemperature = 50°C, lowTemperature = 40°C
 
 static SI5351 si5351;
 FT8_TX ft8tx(si5351);
@@ -448,9 +451,9 @@ void setup() {
   // Test PSRAM availability
   Serial.printf("\r\n=== Memory Status ===\r\n");
   Serial.printf("Total heap: %u bytes\r\n", ESP.getHeapSize());
-  Serial.printf("Free heap: %u bytes\r\n", ESP.getFreeHeap());
   Serial.printf("PSRAM size: %u bytes\r\n", ESP.getPsramSize());
   Serial.printf("Free PSRAM: %u bytes\r\n", ESP.getFreePsram());
+  Serial.printf("Free heap: %u bytes\r\n", ESP.getFreeHeap());
   
   if (ESP.getPsramSize() > 0) {
     Serial.printf("PSRAM is available!\r\n");
@@ -571,7 +574,7 @@ void setup() {
   audioVolume = ui_get_volume(); // Initialize audio volume from UI setting
 
   Serial.printf("Initialize Power/SWR meter.\r\n");
-  pwrswrmeter = new PowerSWRMeter(GPIO_NUM_4, GPIO_NUM_5);
+  pwrswrmeter = new PowerSWRMeter(GPIO_NUM_5, GPIO_NUM_4);
   pwrswrmeter->begin();
   
   Serial.printf("Initialize QSO stats.\r\n");
@@ -606,7 +609,9 @@ void setup() {
       return;
   }
 
-
+  // initialize fan and measure ESP32-S3 internal temperature sensor (in Celsius)
+  fan.begin(); // Initialize the fan control
+  
   setup_done = true;
 }
 
@@ -633,6 +638,9 @@ auto* p_ui = &profilers[1]; // for easy access in the loop for profiling
 auto* p_dsp = &profilers[2]; // for easy access in the loop for profiling
 auto* p_loop = &profilers[3]; // for easy access in the loop for profiling
 QueueHandle_t profilerMutex = xSemaphoreCreateMutex();
+
+
+
   
 void loop() {
 
@@ -727,8 +735,9 @@ void loop() {
     if(transmitting) {
       Serial.printf("pwr=%.2f SWR=%.2f\r\n", pwrswrmeter->readPower(), pwrswrmeter->readSWR());
     }else{
-      
     }
+    
+    fan.update(); // Update fan speed based on temperature
     lastPwrswrReport = millis();
   }
 

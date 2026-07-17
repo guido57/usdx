@@ -1446,6 +1446,13 @@ async function fetchFt8QSOs(){
            showQsoLog(selectedQsoId);
         }
 
+        // get CPU temperature and Fan status and update the UI
+        const statusResp = await fetch('/api/status');
+        const statusData = await statusResp.json();
+        document.getElementById('cpu-temp').innerText = `CPU Temp: ${statusData.cpu_temperature}°C`;
+        document.getElementById('fan-status').innerText = statusData.fan_on ? 'Fan On' : 'Fan Off';
+
+
     }catch(e){console.error(e);}
     finally{qsosFetchBusy = false;}
 }
