@@ -23,6 +23,7 @@ void Display::clear() {
 }
 
 void Display::flush() {
+  _oled.ssd1306_command(0x40);  // force start line = 0
   _oled.display();
 }
 
