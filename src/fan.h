@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include "driver/temperature_sensor.h"
 
+
 class Fan
 {
 public:
@@ -10,7 +11,7 @@ public:
     Fan(uint8_t gpio,
         float highTemperature,
         float lowTemperature,
-        uint16_t minPWM = 5000);
+        uint8_t minPercent = 30);
 
     bool begin();
     void update();
@@ -18,21 +19,24 @@ public:
     float getTemperature() const;
     bool isOn() const;
 
+
 private:
 
-    static constexpr uint32_t PWM_FREQUENCY = 20;
-    static constexpr uint8_t PWM_RESOLUTION = 14;
-    static constexpr uint16_t MAX_PWM = 16383; // 2^14 - 1
+    static constexpr uint32_t CYCLE_TIME_MS = 20000; // 20 seconds
 
     uint8_t _gpio;
 
     float _highTemperature;
     float _lowTemperature;
 
-    uint8_t _minPWM;
+    // Minimum apparent fan speed in percent
+    // Used as minimum ON time in the temperature range.
+    uint8_t _minPercent;
 
     float _temperature;
     bool _fanOn;
 
     temperature_sensor_handle_t _sensor;
+
+    uint32_t _cycleStart;
 };

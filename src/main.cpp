@@ -29,7 +29,7 @@
 #include "rgb.h"
 #include "fan.h"
 
-Fan fan(14, 60, 40, 100); // GPIO14 = FAN control pin, highTemperature = 60°C, lowTemperature = 40°C, minPWM = 200
+Fan fan(14, 60, 40, 0); // GPIO14 = FAN control pin, highTemperature = 60°C, lowTemperature = 40°C, minpercent = 0% (minimum ON time in the temperature range)
 
 static SI5351 si5351;
 FT8_TX ft8tx(si5351);

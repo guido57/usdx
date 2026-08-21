@@ -5,7 +5,7 @@
 Fan::Fan(uint8_t gpio,
          float highTemperature,
          float lowTemperature,
-         uint16_t minPWM)
+         uint8_t minPWM)
 {
     _gpio = gpio;
 
@@ -14,10 +14,15 @@ Fan::Fan(uint8_t gpio,
 
     _minPWM = minPWM;
 
+    if (_minPWM > 100)
+        _minPWM = 100;
+
     _temperature = 0.0f;
     _fanOn = false;
 
     _sensor = nullptr;
+
+    _cycleStart = 0;
 }
 
 
@@ -29,12 +34,8 @@ bool Fan::begin()
 
     pinMode(_gpio, OUTPUT);
 
-    // Configure PWM
-    if (!ledcAttach(_gpio, PWM_FREQUENCY, PWM_RESOLUTION))
-        return false;
-
     // Fan initially OFF
-    ledcWrite(_gpio, 0);
+    digitalWrite(_gpio, LOW);
 
 
     // Configure temperature sensor
@@ -54,6 +55,8 @@ bool Fan::begin()
         return false;
 
 
+    _cycleStart = millis();
+
     return true;
 }
 
@@ -67,57 +70,115 @@ void Fan::update()
     // Read temperature
     if (temperature_sensor_get_celsius(_sensor, &_temperature) != ESP_OK)
     {
-        // Fail-safe: full speed
+        // Fail-safe: fan continuously ON
         _fanOn = true;
-        ledcWrite(_gpio, MAX_PWM);
-        printf("Fan::update() - Failed to read temperature sensor. Fan at full speed.\n");
+        digitalWrite(_gpio, HIGH);
+
+        printf("Fan::update() - Failed to read temperature sensor. "
+               "Fan ON.\n");
+
         return;
     }
 
 
-    // Below low temperature: fan OFF
+    // ------------------------------------------------------------
+    // Temperature below low threshold
+    // ------------------------------------------------------------
+
     if (_temperature <= _lowTemperature)
     {
         _fanOn = false;
-        ledcWrite(_gpio, 0);
-        printf("Fan::update() - Temperature %.2f°C below low threshold %.2f°C. Fan OFF.\n", _temperature, _lowTemperature);
+        digitalWrite(_gpio, LOW);
+
+        printf("Fan::update() - Temperature %.2f°C below "
+               "low threshold %.2f°C. Fan OFF.\n",
+               _temperature,
+               _lowTemperature);
+
         return;
     }
 
 
-    // Above high temperature: fan at maximum speed
+    // ------------------------------------------------------------
+    // Temperature above high threshold
+    // ------------------------------------------------------------
+
     if (_temperature >= _highTemperature)
     {
         _fanOn = true;
-        ledcWrite(_gpio, MAX_PWM);
-        printf("Fan::update() - Temperature %.2f°C above high threshold %.2f°C. Fan at maximum speed.\n", _temperature, _highTemperature);
+        digitalWrite(_gpio, HIGH);
+
+        printf("Fan::update() - Temperature %.2f°C above "
+               "high threshold %.2f°C. Fan ON.\n",
+               _temperature,
+               _highTemperature);
+
         return;
     }
 
 
-    // Temperature is between lowTemperature and highTemperature.
-    //
-    // Map temperature linearly:
-    //
-    // lowTemperature  -> minPWM
-    // highTemperature -> MAX_PWM
+    // ------------------------------------------------------------
+    // Temperature between low and high thresholds
+    // ------------------------------------------------------------
 
     float ratio =
         (_temperature - _lowTemperature) /
         (_highTemperature - _lowTemperature);
 
-    uint16_t pwm =
-        (uint16_t)roundf(
-            _minPWM +
-            ratio * (MAX_PWM - _minPWM)
+
+    // Apparent speed:
+    //
+    // lowTemperature  -> _minPWM
+    // highTemperature -> 100%
+    //
+    float speedPercent =
+        _minPWM +
+        ratio * (100.0f - _minPWM);
+
+
+    // Convert apparent speed into ON time within the 20 s cycle.
+    //
+    // Example:
+    //
+    // 25% ->  5 s ON + 15 s OFF
+    // 50% -> 10 s ON + 10 s OFF
+    // 75% -> 15 s ON +  5 s OFF
+    // 100% -> 20 s ON
+    //
+    uint32_t onTime =
+        (uint32_t)roundf(
+            CYCLE_TIME_MS * speedPercent / 100.0f
         );
 
 
-    _fanOn = true;
+    // Start a new cycle when the previous one has expired.
+    uint32_t elapsed = millis() - _cycleStart;
 
-    // pwm = 255; // TEMPORARY: Set fan to full speed for testing purposes. Remove this line after testing.
-    ledcWrite(_gpio, pwm);
-    printf("Fan::update() - Temperature %.2f°C between thresholds. Fan PWM set to %d.\n", _temperature, pwm);
+    if (elapsed >= CYCLE_TIME_MS)
+    {
+        _cycleStart = millis();
+        elapsed = 0;
+    }
+
+
+    // ON during the first part of the cycle,
+    // OFF during the remaining part.
+    bool newFanOn = (elapsed < onTime);
+
+
+    if (newFanOn != _fanOn)
+    {
+        _fanOn = newFanOn;
+        digitalWrite(_gpio, _fanOn ? HIGH : LOW);
+    }
+
+
+    printf("Fan::update() - Temperature %.2f°C, "
+           "speed %.1f%%, ON time %lu ms, Fan %s.\n",
+           _temperature,
+           speedPercent,
+           (unsigned long)onTime,
+           _fanOn ? "ON" : "OFF");
 }
 
 
