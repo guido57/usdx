@@ -271,15 +271,15 @@ static void processAudioPCM1808() {
         //if ( (alert || warn) && !transmitting) {
 
 
-          Serial.printf(
-            "[PEAK %s] IQ I=%5d Q=%5d | Aud=%5d | WS=%5d | OUT=%5d\r\n",
-            alert ? "alert" : "warning",
-            peakIDec,
-            peakQDec,
-            peakAudio,
-            peakWebAudio,
-            peakAudioOut
-          );
+          // Serial.printf(
+          //   "[PEAK %s] IQ I=%5d Q=%5d | Aud=%5d | WS=%5d | OUT=%5d\r\n",
+          //   alert ? "alert" : "warning",
+          //   peakIDec,
+          //   peakQDec,
+          //   peakAudio,
+          //   peakWebAudio,
+          //   peakAudioOut
+          // );
         //}
 
       peakIDec = peakQDec = peakAudio = peakWebAudio = peakAudioOut = 0;

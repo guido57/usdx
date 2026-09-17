@@ -50,8 +50,8 @@ public:
     explicit WSAudioStream(WebSocketsServer& ws);
 
     bool begin(
-        UBaseType_t taskPriority = 2,
-        BaseType_t core = 0);
+        UBaseType_t taskPriority = 1,
+        BaseType_t core = 1);
 
     /* -------------------------
      * AUDIO INPUT (DSP side)
@@ -64,6 +64,11 @@ public:
     bool sendText(const char* msg, uint16_t len);
 
     /* -------------------------
+     * process data and send to NetworkTask
+     * ------------------------- */    
+    void processTx();    
+
+    /* -------------------------
      * STATS
      * ------------------------- */
     uint32_t queuedFrames() const;
@@ -72,12 +77,7 @@ public:
     bool isStarted() const { return started; }
 
 private:
-    /* -------------------------
-     * TASK
-     * ------------------------- */
-    static void taskEntry(void* arg);
-    void taskLoop();
-
+    
     void encodeAudioPacket(uint8_t* packet, AudioFrame* frame);
 
 private:

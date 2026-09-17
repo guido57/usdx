@@ -114,6 +114,7 @@ enum NetSectionIdx : uint8_t {
     NS_FT8_RX,
     NS_STATUS,
     NS_SLEEP,
+    NS_AUDIO_TX,
     NS_COUNT
 };
 
@@ -124,7 +125,8 @@ static const char* kNetSectionNames[NS_COUNT] = {
     "adif_tx",
     "ft8_rx",
     "status",
-    "sleep"
+    "sleep",
+    "audio_tx"
 };
 
 static uint64_t g_netSectionBusyUs[NS_COUNT] = {0};
@@ -390,8 +392,16 @@ static void handleApiStatus() {
     server.send(200, "application/json", out);
 }
 
-static bool ethBeginWithReset() {
+static bool ethBeginWithReset(bool restart)
+{
+    if (restart) {
+        Serial.println("[ETH] Stopping Ethernet driver...");
+        ETH.end();
+        delay(100);
+    }
+
     Serial.println("[ETH] Resetting W5500...");
+
     pinMode(ETH_PHY_RST, OUTPUT);
     digitalWrite(ETH_PHY_RST, LOW);
     delay(100);
@@ -399,18 +409,29 @@ static bool ethBeginWithReset() {
     delay(200);
 
     Serial.println("[ETH] Initializing SPI...");
-    SPI.begin(ETH_SPI_SCK, ETH_SPI_MISO, ETH_SPI_MOSI);
+
+    SPI.begin(
+        ETH_SPI_SCK,
+        ETH_SPI_MISO,
+        ETH_SPI_MOSI
+    );
 
     Serial.println("[ETH] Starting Ethernet...");
+
     bool ret = ETH.begin(
         ETH_PHY_W5500,
         ETH_PHY_ADDR,
         ETH_PHY_CS,
         ETH_PHY_IRQ,
         ETH_PHY_RST,
-        SPI);
+        SPI
+    );
 
-    Serial.printf("[ETH] ETH.begin returned: %s\r\n", ret ? "true" : "false");
+    Serial.printf(
+        "[ETH] ETH.begin returned: %s\r\n",
+        ret ? "true" : "false"
+    );
+
     return ret;
 }
 
@@ -910,7 +931,8 @@ void NetworkTask(void* pvParameters) {
     uint32_t lastReinitMs = 0;
 
     // Initial bring-up (bounded wait, no infinite block)
-    if (ethBeginWithReset() && ethWaitLinkAndIp(ETH_IP_WAIT_MS)) {
+    // if (ethBeginWithReset() && ethWaitLinkAndIp(ETH_IP_WAIT_MS)) {
+    if (ethBeginWithReset(false) && ethWaitLinkAndIp(ETH_IP_WAIT_MS)) {
         Serial.printf("[ETH] Connected, IP=%s\r\n", ETH.localIP().toString().c_str());
         ethConnected = true;
         RGB::ethernetLink(true);
@@ -944,6 +966,19 @@ void NetworkTask(void* pvParameters) {
         ts = esp_timer_get_time();
         wsServer.loop();
         netSectionAdd(NS_WS_LOOP, esp_timer_get_time() - ts);
+
+        /* ---------------------------------------------------------
+        * WebSocket TX
+        *
+        * IMPORTANT:
+        * This is deliberately executed in the SAME task as
+        * wsServer.loop().
+        *
+        * Therefore all WebSocketsServer access is serialized.
+        * --------------------------------------------------------- */
+        ts = esp_timer_get_time();
+        wsAudioStream.processTx();
+        netSectionAdd(NS_AUDIO_TX, esp_timer_get_time() - ts);
 
         ts = esp_timer_get_time();
         const bool link = ETH.linkUp();
@@ -979,7 +1014,8 @@ void NetworkTask(void* pvParameters) {
                 lastReinitMs = now;
                 Serial.println("[ETH] Reinitializing W5500...");
 
-                if (ethBeginWithReset() && ethWaitLinkAndIp(ETH_IP_WAIT_MS)) {
+                // if (ethBeginWithReset() && ethWaitLinkAndIp(ETH_IP_WAIT_MS)) {
+                if (ethBeginWithReset(true) && ethWaitLinkAndIp(ETH_IP_WAIT_MS)) {
                     Serial.printf("[ETH] Reinit OK, IP=%s\r\n", ETH.localIP().toString().c_str());
                     setup_time_once();
                     ethConnected = true;

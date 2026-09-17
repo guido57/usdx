@@ -26,6 +26,8 @@ private:
 
     uint8_t _gpio;
 
+    uint8_t _minPWM; // Minimum apparent fan speed in percent (used as minimum ON time in the temperature range)    
+
     float _highTemperature;
     float _lowTemperature;
 

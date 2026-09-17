@@ -90,10 +90,10 @@ void Fan::update()
         _fanOn = false;
         digitalWrite(_gpio, LOW);
 
-        printf("Fan::update() - Temperature %.2f°C below "
-               "low threshold %.2f°C. Fan OFF.\n",
-               _temperature,
-               _lowTemperature);
+        // printf("Fan::update() - Temperature %.2f°C below "
+        //        "low threshold %.2f°C. Fan OFF.\n",
+        //        _temperature,
+        //        _lowTemperature);
 
         return;
     }
@@ -108,10 +108,10 @@ void Fan::update()
         _fanOn = true;
         digitalWrite(_gpio, HIGH);
 
-        printf("Fan::update() - Temperature %.2f°C above "
-               "high threshold %.2f°C. Fan ON.\n",
-               _temperature,
-               _highTemperature);
+        // printf("Fan::update() - Temperature %.2f°C above "
+        //        "high threshold %.2f°C. Fan ON.\n",
+        //        _temperature,
+        //        _highTemperature);
 
         return;
     }
@@ -173,12 +173,12 @@ void Fan::update()
     }
 
 
-    printf("Fan::update() - Temperature %.2f°C, "
-           "speed %.1f%%, ON time %lu ms, Fan %s.\n",
-           _temperature,
-           speedPercent,
-           (unsigned long)onTime,
-           _fanOn ? "ON" : "OFF");
+    // printf("Fan::update() - Temperature %.2f°C, "
+    //        "speed %.1f%%, ON time %lu ms, Fan %s.\n",
+    //        _temperature,
+    //        speedPercent,
+    //        (unsigned long)onTime,
+    //        _fanOn ? "ON" : "OFF");
 }
 
 
