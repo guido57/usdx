@@ -312,7 +312,7 @@ bool QSOStats::loadCTYFromFile(const char* path)
 
 static inline char* ltrim(char* s)
 {
-    while (*s == ' ' || *s == '\r\n' || *s == '\r' || *s == '\t')
+    while (*s == ' ' || *s == '\r' || *s == '\n' || *s == '\t')
         s++;
     return s;
 }

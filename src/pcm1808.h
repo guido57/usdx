@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <Arduino.h>
 #include "driver/i2s.h"
 
@@ -50,8 +51,8 @@ private:
 
     // Overflow flags
     volatile bool _overflowFlag;
-    volatile uint32_t _overflowCount;
-    volatile uint32_t _samplesWritten;
+    std::atomic<uint32_t> _overflowCount;
+    std::atomic<uint32_t> _samplesWritten;
 
     // -------------------- Sample rate measurement --------------------
     unsigned long _lastRateCheck;

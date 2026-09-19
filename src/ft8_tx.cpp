@@ -1,10 +1,10 @@
 #include "ft8_tx.h"
 #include "ft8/message.h"
 // #include "ft8/encode.h"
-#include "ft8_decode/encode.h"
+#include "ft8/encode.h"
 
 // #include "ft8/constants.h"
-#include "ft8_decode/constants.h"
+#include "ft8/constants.h"
 #include <time.h>
 //#include "rx_att_pwm.h"
 //#include "tx_bias_pwm.h"
@@ -15,6 +15,7 @@
 #include "qso_manager.h"
 #include "ft8_freq_opt.h"
 #include "qsostats.h"
+#include "debug.h"
 
 extern uint8_t audioVolume; // declared in main.cpp, used here to mute audio during TX
 extern bool transmitting; // declared in main.cpp, used here to track if we are currently transmitting
@@ -55,7 +56,7 @@ bool FT8_TX::encodeMessage(const char *msg) {
     if (ftx_message_encode(&m, nullptr, msg) != FTX_MESSAGE_RC_OK)
         return false;
 
-    ft8lib_encode(m.payload, symbols);
+    ft8_encode(m.payload, symbols);
     return true;
 }
 
@@ -455,8 +456,8 @@ void FT8_TX::taskLoop() {
 
                     if (reply.length() > 0) {
                         uint8_t parity = getSlotParity(bestCQ->lastHeard);
-                        Serial.printf("[FT8] Auto-replying to CQ from %s with: %s parity=%d\r\n", 
-                            bestCQ->call1, reply.c_str(), !parity );
+                        LOG_TX_ACTION("Auto-replying to CQ from %s with: %s parity=%d%s\r\n",
+                            bestCQ->call1, reply.c_str(), !parity, log_color_reset());
                         requestTransmission(ui_get_vfo_freq() + ui_get_ft8_offset(), reply.c_str(), MSG_CALL, !parity, bestCQ->qso_id);
                     }
                 }
@@ -464,4 +465,3 @@ void FT8_TX::taskLoop() {
         }    
     }
 }
-

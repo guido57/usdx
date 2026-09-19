@@ -3,6 +3,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef LOG_LEVEL
+#undef LOG_LEVEL
+#endif
 #define LOG_LEVEL LOG_WARN
 #include "debug.h"
 

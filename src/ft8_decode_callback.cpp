@@ -3,7 +3,8 @@
 #include <string.h>
 #include <time.h>
 
-#include "ft8_decode/decode.h"
+#include "ft8/decode.h"
+#include "pskreporter.h"
 #include "qso_manager.h"
 #include "ui.h"
 
@@ -67,4 +68,9 @@ extern "C" void ft8_on_message_decoded(const char* phase,
     spot.directed_to_me = (mycall != nullptr && mycall[0] != '\0' && strstr(msg->text, mycall) != nullptr);
 
     qsoManager.processFt8Spot(spot);
+}
+
+extern "C" void ft8_on_decode_cycle_complete()
+{
+    pskReporter.flush();
 }

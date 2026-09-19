@@ -32,7 +32,7 @@ bool PCM1808::begin() {
         .dma_buf_len = 256,
         .use_apll = true,
         .tx_desc_auto_clear = false,
-        .fixed_mclk = 256 * _sampleRate
+        .fixed_mclk = static_cast<int>(256UL * _sampleRate)
     };
 
     i2s_pin_config_t pin_config;
@@ -74,7 +74,7 @@ void PCM1808::i2sReadTask(void *arg) {
                     self->_ringBuffer[self->_rbHead].Q = Q;
                     self->_rbHead = nextHead;
 
-                    self->_samplesWritten++;
+                    self->_samplesWritten.fetch_add(1, std::memory_order_relaxed);
 
                     // ---- accumulate power for dBFS ----
                     self->_powerAccum += (uint64_t)I*I + (uint64_t)Q*Q;
@@ -93,11 +93,11 @@ void PCM1808::i2sReadTask(void *arg) {
 
                     if (I >= MAX_SAFE || I <= MIN_SAFE || Q >= MAX_SAFE || Q <= MIN_SAFE) {
                         self->_overflowFlag = true;
-                        self->_overflowCount++;
+                        self->_overflowCount.fetch_add(1, std::memory_order_relaxed);
                     }
                 } else {
                     self->_overflowFlag = true;
-                    self->_overflowCount++;
+                    self->_overflowCount.fetch_add(1, std::memory_order_relaxed);
                 }
             }
         }
@@ -149,7 +149,7 @@ float PCM1808::getActualSampleRate() {
     unsigned long dt = now - _lastRateCheck;
 
     if (dt >= 1000) {
-        uint32_t count = _samplesWritten;
+        uint32_t count = _samplesWritten.load(std::memory_order_relaxed);
         float rate = (float)(count - _lastSamplesWritten) * 1000.0f / dt;
         _lastSamplesWritten = count;
         _lastRateCheck = now;

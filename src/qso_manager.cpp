@@ -3,6 +3,7 @@
 #include "qsostats.h"
 #include "adif.h"
 #include "pskreporter.h"
+#include "debug.h"
 #include <time.h>
 #include "rgb.h"
 extern FT8FreqOptimizer ft8FreqOptimizer; // declared in main.cpp
@@ -895,7 +896,9 @@ void QSOManager::processFt8Spot(const Ft8Spot &s) {
 
     RGB::ft8Decoded();
 
-    Serial.println("Processing message: " + String(msg) + " type=" + String(type) + " f.call1=" + String(f.call1) + " f.call2=" + String(f.call2) + " f.grid=" + String(f.grid) + " f.report=" + String(f.report) + " s.snr_db=" + String(s.snr_db));
+    LOG(LOG_DEBUG,
+        "[ft8] processing text=%s type=%d call1=%s call2=%s grid=%s report=%s snr=%d\r\n",
+        msg, (int)type, f.call1, f.call2, f.grid, f.report, s.snr_db);
 
     // store the decoded fields in the ft8_frequency_optimizer for frequency optimization (CQ density tracking)
     // Serial.println("Storing spot in ft8FreqOptimizer: freq=" + String(s.freq_hz) + " snr_db=" + String(s.snr_db) + " ts=" + String(f.ts) + " is_cq=" + String(f.is_cq) + " vfo_freq=" + String(ui_get_vfo_freq()));
@@ -921,8 +924,9 @@ void QSOManager::processFt8Spot(const Ft8Spot &s) {
         strlcpy(psk_spot.report, f.report, sizeof(psk_spot.report));
     }
 
-    // Serial.println("Sending PSKReporter spot: freq=" + String(psk_spot.freq_hz) + " snr_db=" + String(psk_spot.snr_db) + " callsign=" + String(psk_spot.callsign) + " grid=" + String(psk_spot.grid) + " report=" + String(psk_spot.report) );
-    send_pskreporter_packet(psk_spot);
+    if (!pskReporter.queueSpot(psk_spot)) {
+        LOG(LOG_WARN, "[psk] queue rejected callsign=%s\r\n", psk_spot.callsign);
+    }
 
     // generate the appropriate reply message based on the message type and extracted fields (maybe to move ahead)
     String reply = "";  

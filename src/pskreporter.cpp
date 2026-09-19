@@ -1,89 +1,137 @@
 #include "pskreporter.h"
+#include "debug.h"
 
 #include <cstring>
 #include <ctime>
+#include <strings.h>
 
 #include "ui.h"
 
 #if defined(ARDUINO_ARCH_ESP32)
-#include <WiFi.h>
-#include <WiFiUdp.h>
+#include <Arduino.h>
 #include <esp_system.h>
 #endif
 
 namespace {
 
+constexpr size_t kMaxPacketSize = 1472;
+constexpr uint16_t kReceiverTemplateId = 0x9992;
+constexpr uint16_t kSenderTemplateId = 0x9993;
+constexpr uint32_t kTemplateIntervalMs = 60UL * 60UL * 1000UL;
+constexpr char kReporterHost[] = "report.pskreporter.info";
+constexpr uint16_t kReporterPort = 4739;
 
-constexpr size_t kMaxPacketSize = 512;
+// PSK Reporter receiver and sender templates. Template IDs are deliberately
+// stable across packets, as required for collector-side template caching.
+const uint8_t kReceiverTemplate[] = {
+    0x00, 0x03, 0x00, 0x2C,
+    0x99, 0x92, 0x00, 0x04, 0x00, 0x01,
+    0x80, 0x02, 0xFF, 0xFF, 0x00, 0x00, 0x76, 0x8F,
+    0x80, 0x04, 0xFF, 0xFF, 0x00, 0x00, 0x76, 0x8F,
+    0x80, 0x08, 0xFF, 0xFF, 0x00, 0x00, 0x76, 0x8F,
+    0x80, 0x09, 0xFF, 0xFF, 0x00, 0x00, 0x76, 0x8F,
+    0x00, 0x00
+};
 
-static uint8_t g_receiver_id[4] = {0};
-static bool g_receiver_id_initialized = false;
-static uint32_t g_sequence = 0;
-static WiFiUDP g_psk_udp;
-static bool g_psk_udp_initialized = false;
+const uint8_t kSenderTemplate[] = {
+    0x00, 0x02, 0x00, 0x44,
+    0x99, 0x93, 0x00, 0x08,
+    0x80, 0x01, 0xFF, 0xFF, 0x00, 0x00, 0x76, 0x8F,
+    0x80, 0x05, 0x00, 0x04, 0x00, 0x00, 0x76, 0x8F,
+    0x80, 0x06, 0x00, 0x01, 0x00, 0x00, 0x76, 0x8F,
+    0x80, 0x07, 0x00, 0x01, 0x00, 0x00, 0x76, 0x8F,
+    0x80, 0x0A, 0xFF, 0xFF, 0x00, 0x00, 0x76, 0x8F,
+    0x80, 0x0B, 0x00, 0x01, 0x00, 0x00, 0x76, 0x8F,
+    0x80, 0x03, 0xFF, 0xFF, 0x00, 0x00, 0x76, 0x8F,
+    0x00, 0x96, 0x00, 0x04
+};
 
-static size_t append_u8(uint8_t* dst, size_t offset, size_t capacity, uint8_t value)
-{
-    if (offset >= capacity) {
-        return capacity;
+class PacketBuilder {
+public:
+    PacketBuilder(uint8_t* data, size_t capacity)
+        : data_(data), capacity_(capacity) {}
+
+    bool appendU8(uint8_t value)
+    {
+        if (offset_ + 1 > capacity_) {
+            valid_ = false;
+            return false;
+        }
+        data_[offset_++] = value;
+        return true;
     }
-    dst[offset++] = value;
-    return offset;
-}
 
-static size_t append_be16(uint8_t* dst, size_t offset, size_t capacity, uint16_t value)
-{
-    offset = append_u8(dst, offset, capacity, (uint8_t)((value >> 8) & 0xFF));
-    offset = append_u8(dst, offset, capacity, (uint8_t)(value & 0xFF));
-    return offset;
-}
-
-static size_t append_be32(uint8_t* dst, size_t offset, size_t capacity, uint32_t value)
-{
-    offset = append_u8(dst, offset, capacity, (uint8_t)((value >> 24) & 0xFF));
-    offset = append_u8(dst, offset, capacity, (uint8_t)((value >> 16) & 0xFF));
-    offset = append_u8(dst, offset, capacity, (uint8_t)((value >> 8) & 0xFF));
-    offset = append_u8(dst, offset, capacity, (uint8_t)(value & 0xFF));
-    return offset;
-}
-
-static size_t append_string(uint8_t* dst, size_t offset, size_t capacity, const char* text)
-{
-    if (text == nullptr) {
-        text = "";
+    bool appendBe16(uint16_t value)
+    {
+        return appendU8((uint8_t)(value >> 8)) && appendU8((uint8_t)value);
     }
 
-    size_t len = strnlen(text, 255);
-    offset = append_u8(dst, offset, capacity, (uint8_t)len);
-    if (offset + len > capacity) {
-        return capacity;
+    bool appendBe32(uint32_t value)
+    {
+        return appendU8((uint8_t)(value >> 24)) &&
+               appendU8((uint8_t)(value >> 16)) &&
+               appendU8((uint8_t)(value >> 8)) &&
+               appendU8((uint8_t)value);
     }
-    if (len > 0) {
-        memcpy(dst + offset, text, len);
-    }
-    return offset + len;
-}
 
-static size_t pad_to_4(uint8_t* dst, size_t offset, size_t capacity)
-{
-    const size_t pad = (4 - (offset % 4)) % 4;
-    if (offset + pad > capacity) {
-        return capacity;
+    bool appendBytes(const void* source, size_t length)
+    {
+        if (offset_ + length > capacity_) {
+            valid_ = false;
+            return false;
+        }
+        memcpy(data_ + offset_, source, length);
+        offset_ += length;
+        return true;
     }
-    if (pad > 0) {
-        memset(dst + offset, 0, pad);
-    }
-    return offset + pad;
-}
 
-static bool is_non_empty(const char* text)
+    bool appendString(const char* text)
+    {
+        if (text == nullptr) {
+            text = "";
+        }
+        const size_t length = strnlen(text, 255);
+        return appendU8((uint8_t)length) && appendBytes(text, length);
+    }
+
+    bool padSet(size_t set_start)
+    {
+        while (((offset_ - set_start) & 3U) != 0U) {
+            if (!appendU8(0)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    bool patchBe16(size_t at, uint16_t value)
+    {
+        if (at + 2 > offset_) {
+            valid_ = false;
+            return false;
+        }
+        data_[at] = (uint8_t)(value >> 8);
+        data_[at + 1] = (uint8_t)value;
+        return true;
+    }
+
+    size_t size() const { return offset_; }
+    bool valid() const { return valid_; }
+
+private:
+    uint8_t* data_;
+    size_t capacity_;
+    size_t offset_ = 0;
+    bool valid_ = true;
+};
+
+bool isNonEmpty(const char* text)
 {
     return text != nullptr && text[0] != '\0';
 }
 
-static bool is_plausible_amateur_freq_hz(uint32_t f)
+bool isPlausibleAmateurFrequency(uint32_t f)
 {
-    // Common amateur allocations where PSK/FT8 reports are expected.
     return
         (f >= 135700U && f <= 137800U) ||
         (f >= 472000U && f <= 479000U) ||
@@ -104,222 +152,185 @@ static bool is_plausible_amateur_freq_hz(uint32_t f)
         (f >= 420000000U && f <= 450000000U);
 }
 
+} // namespace
 
-static void init_receiver_id()
+PskReporter pskReporter;
+
+void PskReporter::initializeReceiverId()
 {
-    if (g_receiver_id_initialized) {
+    if (receiver_id_initialized_) {
         return;
     }
 
 #if defined(ARDUINO_ARCH_ESP32)
-    uint32_t r = esp_random();
+    const uint32_t value = esp_random();
 #else
-    uint32_t r = (uint32_t)std::time(nullptr);
+    const uint32_t value = (uint32_t)std::time(nullptr);
 #endif
-
-    g_receiver_id[0] = (uint8_t)((r >> 24) & 0xFF);
-    g_receiver_id[1] = (uint8_t)((r >> 16) & 0xFF);
-    g_receiver_id[2] = (uint8_t)((r >> 8) & 0xFF);
-    g_receiver_id[3] = (uint8_t)(r & 0xFF);
-    g_receiver_id_initialized = true;
+    receiver_id_[0] = (uint8_t)(value >> 24);
+    receiver_id_[1] = (uint8_t)(value >> 16);
+    receiver_id_[2] = (uint8_t)(value >> 8);
+    receiver_id_[3] = (uint8_t)value;
+    receiver_id_initialized_ = true;
 }
 
-static bool send_udp_packet(const uint8_t* packet,
-                            size_t packet_len,
-                            const char* host,
-                            uint16_t port,
-                            uint32_t src_freq_hz)
+bool PskReporter::queueSpot(const Ft8Spot& spot)
 {
-    if (!g_psk_udp_initialized) {
-        // Keep a stable UDP source port for the session as recommended by PSK Reporter.
-        g_psk_udp_initialized = (g_psk_udp.begin(0) == 1);
-        if (!g_psk_udp_initialized) {
-            Serial.println("[psk] udp begin failed");
+    if (!isNonEmpty(spot.callsign)) {
+        LOG(LOG_WARN, "[psk] skip spot: missing station callsign\r\n");
+        return false;
+    }
+    if (!isPlausibleAmateurFrequency(spot.freq_hz)) {
+        LOG(LOG_WARN, "[psk] skip spot: implausible frequency=%lu callsign=%s\r\n",
+            (unsigned long)spot.freq_hz, spot.callsign);
+        return false;
+    }
+
+    for (size_t i = 0; i < queued_count_; ++i) {
+        if (strcasecmp(queued_spots_[i].callsign, spot.callsign) != 0) {
+            continue;
+        }
+
+        Ft8Spot& retained = queued_spots_[i];
+        if (spot.snr_db > retained.snr_db) {
+            char previous_grid[sizeof(retained.grid)];
+            strlcpy(previous_grid, retained.grid, sizeof(previous_grid));
+            retained = spot;
+            if (!isNonEmpty(retained.grid) && isNonEmpty(previous_grid)) {
+                strlcpy(retained.grid, previous_grid, sizeof(retained.grid));
+            }
+        } else if (!isNonEmpty(retained.grid) && isNonEmpty(spot.grid)) {
+            strlcpy(retained.grid, spot.grid, sizeof(retained.grid));
+        }
+        return true;
+    }
+
+    if (queued_count_ >= kMaxQueuedSpots) {
+        LOG(LOG_WARN, "[psk] queue full: dropping callsign=%s\r\n", spot.callsign);
+        return false;
+    }
+
+    queued_spots_[queued_count_++] = spot;
+    return true;
+}
+
+bool PskReporter::shouldIncludeTemplates(uint32_t now_ms) const
+{
+    return successful_packets_ < 3 ||
+           last_template_ms_ == 0 ||
+           (uint32_t)(now_ms - last_template_ms_) >= kTemplateIntervalMs;
+}
+
+bool PskReporter::flush()
+{
+    if (queued_count_ == 0) {
+        return true;
+    }
+
+#if !defined(ARDUINO_ARCH_ESP32)
+    queued_count_ = 0;
+    return true;
+#else
+    const char* receiver_callsign = ui_get_mycall();
+    if (!isNonEmpty(receiver_callsign)) {
+        LOG(LOG_ERROR, "[psk] batch not sent: missing receiver callsign\r\n");
+        return false;
+    }
+
+    initializeReceiverId();
+    const uint32_t now_ms = millis();
+    const bool include_templates = shouldIncludeTemplates(now_ms);
+
+    uint8_t packet[kMaxPacketSize];
+    PacketBuilder out(packet, sizeof(packet));
+
+    out.appendBe16(10);                         // IPFIX version
+    const size_t packet_length_at = out.size();
+    out.appendBe16(0);                          // Patched after assembly
+    out.appendBe32((uint32_t)time(nullptr));    // Export time
+    out.appendBe32(sequence_);                  // First report sequence number
+    out.appendBytes(receiver_id_, sizeof(receiver_id_));
+
+    if (include_templates) {
+        out.appendBytes(kReceiverTemplate, sizeof(kReceiverTemplate));
+        out.appendBytes(kSenderTemplate, sizeof(kSenderTemplate));
+    }
+
+    const size_t receiver_set_start = out.size();
+    out.appendBe16(kReceiverTemplateId);
+    const size_t receiver_length_at = out.size();
+    out.appendBe16(0);
+    out.appendString(receiver_callsign);
+    out.appendString(ui_get_mygrid());
+    out.appendString(ui_get_mysoftware());
+    out.appendString(ui_get_myantenna());
+    out.padSet(receiver_set_start);
+    out.patchBe16(receiver_length_at, (uint16_t)(out.size() - receiver_set_start));
+
+    const size_t sender_set_start = out.size();
+    out.appendBe16(kSenderTemplateId);
+    const size_t sender_length_at = out.size();
+    out.appendBe16(0);
+    for (size_t i = 0; i < queued_count_; ++i) {
+        const Ft8Spot& spot = queued_spots_[i];
+        out.appendString(spot.callsign);
+        out.appendBe32(spot.freq_hz);
+        out.appendU8((uint8_t)spot.snr_db);
+        out.appendU8(0x80); // iMD is unknown/null
+        out.appendString(isNonEmpty(spot.mode) ? spot.mode : "FT8");
+        out.appendU8(0x01); // Information source: automatically decoded
+        out.appendString(spot.grid);
+        out.appendBe32(spot.timestamp);
+    }
+    out.padSet(sender_set_start);
+    out.patchBe16(sender_length_at, (uint16_t)(out.size() - sender_set_start));
+    out.patchBe16(packet_length_at, (uint16_t)out.size());
+
+    if (!out.valid()) {
+        LOG(LOG_ERROR, "[psk] batch assembly overflow: seq=%lu records=%u capacity=%u\r\n",
+            (unsigned long)sequence_, (unsigned)queued_count_, (unsigned)sizeof(packet));
+        return false;
+    }
+
+    if (!udp_initialized_) {
+        udp_initialized_ = (udp_.begin(0) == 1);
+        if (!udp_initialized_) {
+            LOG(LOG_ERROR, "[psk] packet seq=%lu records=%u bytes=%u templates=%s "
+                "write=0 endPacket=not-called result=udp-begin-failed\r\n",
+                (unsigned long)sequence_, (unsigned)queued_count_,
+                (unsigned)out.size(), include_templates ? "yes" : "no");
             return false;
         }
     }
 
-    if (!g_psk_udp.beginPacket(host, port)) {
-        Serial.printf("[psk] beginPacket failed host=%s port=%u\r\n", host, (unsigned)port);
+    if (udp_.beginPacket(kReporterHost, kReporterPort) != 1) {
+        LOG(LOG_ERROR, "[psk] packet seq=%lu records=%u bytes=%u templates=%s "
+            "write=0 endPacket=not-called result=begin-failed\r\n",
+            (unsigned long)sequence_, (unsigned)queued_count_,
+            (unsigned)out.size(), include_templates ? "yes" : "no");
         return false;
     }
 
-    const size_t written = g_psk_udp.write(packet, packet_len);
-    const int rc = g_psk_udp.endPacket();
-    if (written != packet_len || rc == 0) {
-        Serial.printf("[psk] send failed: host=%s port=%u wrote=%u/%u rc=%d\r\n",
-                      host,
-                      (unsigned)port,
-                      (unsigned)written,
-                      (unsigned)packet_len,
-                      rc);
+    const size_t written = udp_.write(packet, out.size());
+    const int end_result = udp_.endPacket();
+    const bool success = written == out.size() && end_result == 1;
+    LOG(success ? LOG_INFO : LOG_ERROR,
+        "[psk] packet seq=%lu records=%u bytes=%u templates=%s "
+        "write=%u endPacket=%d result=%s\r\n",
+        (unsigned long)sequence_, (unsigned)queued_count_,
+        (unsigned)out.size(), include_templates ? "yes" : "no",
+        (unsigned)written, end_result, success ? "ok" : "failed");
+
+    if (!success) {
         return false;
     }
 
-    // Serial.printf("[psk] send ok: host=%s port=%u wrote=%u src.freq=%u tx.freq=%u\r\n",
-    //               host,
-    //               (unsigned)port,
-    //               (unsigned)written,
-    //               (unsigned)src_freq_hz);
+    sequence_ += (uint32_t)queued_count_;
+    ++successful_packets_;
+    if (include_templates) {
+        last_template_ms_ = now_ms;
+    }
+    queued_count_ = 0;
     return true;
-}
-
-} // namespace
-
-void send_pskreporter_packet(const Ft8Spot& spot)
-{
-#if !defined(ARDUINO_ARCH_ESP32)
-    (void)spot;
-    return;
-#else
-    init_receiver_id();
-
-    const char* receiver_callsign = ui_get_mycall();
-    const char* receiver_grid = ui_get_mygrid();
-    const char* decoding_software = ui_get_mysoftware();
-    const char* antenna_description = ui_get_myantenna();
-    const char* callsign = spot.callsign;
-    const char* locator = spot.grid;
-    const char* mode = is_non_empty(spot.mode) ? spot.mode : "FT8";
-
-    if (!is_non_empty(receiver_callsign) || !is_non_empty(callsign)) {
-        Serial.println("[psk] skip spot: missing receiver or station callsign");
-        return;
-    }
-
-    // Use fresh template IDs to prevent any stale server-side template cache
-    // from decoding this packet with an older field layout.
-    const uint16_t sender_set_id = (uint16_t)(0xA000U | (g_sequence & 0x0FFFU));
-    const uint16_t receiver_set_id = (uint16_t)(sender_set_id - 1U);
-
-    uint8_t receiver_body[128];
-    size_t receiver_body_len = 0;
-    receiver_body_len = append_string(receiver_body, receiver_body_len, sizeof(receiver_body), receiver_callsign);
-    receiver_body_len = append_string(receiver_body, receiver_body_len, sizeof(receiver_body), receiver_grid);
-    receiver_body_len = append_string(receiver_body, receiver_body_len, sizeof(receiver_body), decoding_software);
-    receiver_body_len = append_string(receiver_body, receiver_body_len, sizeof(receiver_body), antenna_description);
-    //receiver_body_len = append_string(receiver_body, receiver_body_len, sizeof(receiver_body), rig_description);
-    receiver_body_len = pad_to_4(receiver_body, receiver_body_len, sizeof(receiver_body));
-    if (receiver_body_len == sizeof(receiver_body)) {
-        Serial.println("[psk] skip spot: receiver block overflow");
-        return;
-    }
-    // else
-    //     Serial.printf("[psk] receiver block: %s\r\n", (char *) receiver_body);
-
-    uint8_t sender_body[160];
-    size_t sender_body_len = 0;
-    sender_body_len = append_string(sender_body, sender_body_len, sizeof(sender_body), callsign);
-    sender_body_len = append_be32(sender_body, sender_body_len, sizeof(sender_body), spot.freq_hz);
-    sender_body_len = append_u8(sender_body, sender_body_len, sizeof(sender_body), (uint8_t)spot.snr_db);
-    sender_body_len = append_u8(sender_body, sender_body_len, sizeof(sender_body), 0x80); // iMD unknown/null
-    sender_body_len = append_string(sender_body, sender_body_len, sizeof(sender_body), mode);
-    sender_body_len = append_u8(sender_body, sender_body_len, sizeof(sender_body), 0x01);
-    sender_body_len = append_string(sender_body, sender_body_len, sizeof(sender_body), locator);
-    sender_body_len = append_be32(sender_body, sender_body_len, sizeof(sender_body), spot.timestamp);
-    sender_body_len = pad_to_4(sender_body, sender_body_len, sizeof(sender_body));
-    if (sender_body_len == sizeof(sender_body)) {
-        Serial.println("[psk] skip spot: sender block overflow");
-        return;
-    }
-
-    const uint8_t receiver_header[] = {
-        0x00, 0x03, 0x00, 0x2C,
-        (uint8_t)((receiver_set_id >> 8) & 0xFF), (uint8_t)(receiver_set_id & 0xFF),
-        0x00, 0x04, 0x00, 0x01,
-        0x80, 0x02, 0xFF, 0xFF, 0x00, 0x00, 0x76, 0x8F,
-        0x80, 0x04, 0xFF, 0xFF, 0x00, 0x00, 0x76, 0x8F,
-        0x80, 0x08, 0xFF, 0xFF, 0x00, 0x00, 0x76, 0x8F,
-        0x80, 0x09, 0xFF, 0xFF, 0x00, 0x00, 0x76, 0x8F,
-        0x00, 0x00
-    };
-
-    const uint8_t sender_header[] = {
-        0x00, 0x02, 0x00, 0x44,
-        (uint8_t)((sender_set_id >> 8) & 0xFF), (uint8_t)(sender_set_id & 0xFF),
-        0x00, 0x08,
-        0x80, 0x01, 0xFF, 0xFF, 0x00, 0x00, 0x76, 0x8F,
-        0x80, 0x05, 0x00, 0x04, 0x00, 0x00, 0x76, 0x8F,
-        0x80, 0x06, 0x00, 0x01, 0x00, 0x00, 0x76, 0x8F,
-        0x80, 0x07, 0x00, 0x01, 0x00, 0x00, 0x76, 0x8F,
-        0x80, 0x0A, 0xFF, 0xFF, 0x00, 0x00, 0x76, 0x8F,
-        0x80, 0x0B, 0x00, 0x01, 0x00, 0x00, 0x76, 0x8F,
-        0x80, 0x03, 0xFF, 0xFF, 0x00, 0x00, 0x76, 0x8F,
-        0x00, 0x96, 0x00, 0x04
-    };
-
-    const size_t receiver_info_len = 4 + receiver_body_len;
-    const size_t sender_info_len = 4 + sender_body_len;
-    const size_t total_length = 16 + sizeof(receiver_header) + sizeof(sender_header) + receiver_info_len + sender_info_len;
-
-    if (total_length > kMaxPacketSize) {
-        Serial.println("[psk] skip spot: packet too large");
-        return;
-    }
-
-    uint8_t packet[kMaxPacketSize];
-    size_t offset = 0;
-
-    offset = append_u8(packet, offset, sizeof(packet), 0x00);
-    offset = append_u8(packet, offset, sizeof(packet), 0x0A);
-    offset = append_be16(packet, offset, sizeof(packet), (uint16_t)total_length);
-    offset = append_be32(packet, offset, sizeof(packet), (uint32_t)time(nullptr));
-    offset = append_be32(packet, offset, sizeof(packet), g_sequence++);
-    if (offset + sizeof(g_receiver_id) > sizeof(packet)) {
-        Serial.println("[psk] skip spot: header overflow");
-        return;
-    }
-    memcpy(packet + offset, g_receiver_id, sizeof(g_receiver_id));
-    offset += sizeof(g_receiver_id);
-
-    if (offset + sizeof(receiver_header) + sizeof(sender_header) + receiver_info_len + sender_info_len > sizeof(packet)) {
-        Serial.println("[psk] skip spot: packet assembly overflow");
-        return;
-    }
-
-    memcpy(packet + offset, receiver_header, sizeof(receiver_header));
-    offset += sizeof(receiver_header);
-
-    memcpy(packet + offset, sender_header, sizeof(sender_header));
-    offset += sizeof(sender_header);
-
-    packet[offset++] = (uint8_t)((receiver_set_id >> 8) & 0xFF);
-    packet[offset++] = (uint8_t)(receiver_set_id & 0xFF);
-    offset = append_be16(packet, offset, sizeof(packet), (uint16_t)(receiver_body_len + 4));
-    memcpy(packet + offset, receiver_body, receiver_body_len);
-    offset += receiver_body_len;
-
-    packet[offset++] = (uint8_t)((sender_set_id >> 8) & 0xFF);
-    packet[offset++] = (uint8_t)(sender_set_id & 0xFF);
-    offset = append_be16(packet, offset, sizeof(packet), (uint16_t)(sender_body_len + 4));
-    memcpy(packet + offset, sender_body, sender_body_len);
-    offset += sender_body_len;
-
-    const bool sent_prod = send_udp_packet(packet,
-                                           offset,
-                                           "report.pskreporter.info",
-                                           4739,
-                                           spot.freq_hz);
-
-    // const bool sent_analyzer = send_udp_packet(packet,
-    //                                            offset,
-    //                                            "pskreporter.info",
-    //                                            14739,
-    //                                            spot.freq_hz);
-
-    // Serial.printf("[psk] tx summary: prod=%s analyzer=%s\r\n",
-    //               sent_prod ? "ok" : "fail",
-    //               sent_analyzer ? "ok" : "fail");
-
-    // Serial.printf("tx.freq bytes %02X %02X %02X %02X\r\n",
-    //               spot.freq_hz & 0xFF,
-    //               (spot.freq_hz >> 8) & 0xFF,
-    //               (spot.freq_hz >> 16) & 0xFF,
-    //               (spot.freq_hz >> 24) & 0xFF);
-    // for(size_t i = 0; i < offset; ++i) {
-    //     Serial.printf("%02X %c ", packet[i], (packet[i] >= 32 && packet[i] <= 126) ? packet[i] : '.');
-    // }
-    // Serial.println();
-
 #endif
 }

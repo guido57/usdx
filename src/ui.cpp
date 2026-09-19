@@ -132,8 +132,8 @@ uint16_t ui_get_ws_server_port() { return ws_server_port; }
 bool ui_get_ws_server_enabled() { return ws_server_enabled; }
 
 // Menu handling
-static volatile uint8_t menumode = 0;  // 0=home, 1=menu select, 2=edit
-static volatile int8_t menu = 0;
+static uint8_t menumode = 0;  // 0=home, 1=menu select, 2=edit
+static int8_t menu = 0;
 
 // Input devices
 static Display lcd(I2C_SDA, I2C_SCL, 0x3C);

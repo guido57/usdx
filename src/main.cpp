@@ -592,7 +592,7 @@ void setup() {
       .finalize_queue_depth = 4,
       .append_batch_size = 256,
       .consumer_task_stack = 8192, // 12288,
-      .finalize_task_stack = 8192, // 24576,
+      .finalize_task_stack = 24576,
       .consumer_task_priority = 2,
       .finalize_task_priority = 0, // lower than loopTask to avoid blocking loop() on Core1
       .consumer_task_core = 0, // APP_CPU_NUM,
@@ -790,4 +790,3 @@ void loop() {
 
 
 }
-
