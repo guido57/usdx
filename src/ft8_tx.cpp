@@ -69,6 +69,8 @@ uint8_t getSlotParity(uint32_t seconds) {
     return ((seconds / 15) % 2); // 0 even, 1 odd
 }
 
+inline int64_t getNowMs();
+
 // ---------------- REQUEST TX ----------------
 bool FT8_TX::requestTransmission(uint32_t baseFreqHz, const char *msg, Ft8MsgType msgType, uint8_t parity, uint32_t qso_id) {
 
@@ -176,6 +178,18 @@ FT8_TX::TxJob FT8_TX::makeJobFromRequest(const TxRequest& req, int64_t absoluteS
 
     job.cancelled = false;
 
+    // A reply selected immediately after a UTC boundary can still use that
+    // active slot: RF begins at slot + 0.500 s.  Slot parity deliberately
+    // remains based on the unshifted 15-second slot number.
+    const int64_t now_ms = getNowMs();
+    const int64_t ms_into_slot = now_ms - absoluteSlot * 15000LL;
+    if (ms_into_slot >= 0 && ms_into_slot <= 450 &&
+        (req.parity == 255 || req.parity == (absoluteSlot & 1LL))) {
+        job.targetSlot = absoluteSlot;
+        job.parity = req.parity == 255 ? (absoluteSlot & 1LL) : req.parity;
+        return job;
+    }
+
     switch (req.parity)
     {
     case 0: // even slot
@@ -211,6 +225,8 @@ void FT8_TX::taskEntry(void *param) {
 }
 
 const uint32_t symbolPeriodUs = 160000;
+static constexpr int64_t kFt8SlotMs = 15000LL;
+static constexpr int64_t kFt8TxStartOffsetMs = 500LL;
 
 void FT8_TX::taskLoop() {
 
@@ -235,15 +251,22 @@ void FT8_TX::taskLoop() {
         // 2) Compute timing
         // --------------------------------------------------------
         int64_t nowMs = getNowMs();
-        int64_t slot = nowMs / 15000LL;
-        int64_t nextSlotMs = (slot + 1) * 15000LL;
+        const int64_t slot = nowMs / kFt8SlotMs;
+        const int64_t txSlot = slot + 1;
+        const int64_t slotBoundaryMs = txSlot * kFt8SlotMs;
 
-        // wake ~500 ms before slot boundary
-        int64_t wakeTime = nextSlotMs - 500;
+        // Wake just before the boundary, then retain txSlot while crossing it.
+        // Recomputing "next slot" after the boundary would otherwise skip the
+        // decision phase completely and defer it by another 15 seconds.
+        const int64_t wakeTime = slotBoundaryMs - 2;
 
         if (getNowMs() < wakeTime) {
             vTaskDelay(1);
             continue;
+        }
+
+        while (getNowMs() < slotBoundaryMs) {
+            taskYIELD();
         }
         
         if(ui_get_ft8_offset_enabled()) {
@@ -254,11 +277,22 @@ void FT8_TX::taskLoop() {
             setFt8Offset(bestFt8Offset); // save it to the UI state so it can be displayed and used for the next transmissions
         }   
 
+        // A CQ/direct decode can arrive right up to the slot boundary. Queue
+        // its reply before selecting a job for this slot, then drain it below.
+        queueAutoReplyIfIdle();
+        while (xQueueReceive(txQueue, &req, 0) == pdTRUE) {
+            const int64_t nowSlot = getNowMs() / kFt8SlotMs;
+            TxJob job = makeJobFromRequest(req, nowSlot);
+            txJobs.push_back(job);
+            Serial.printf("[FT8] queued job id=%u QSO=%u parity=%d: %s\r\n",
+                          job.id, job.qso_id, job.parity, job.message);
+        }
+
         // --------------------------------------------------------
         // 3) Select best job (eligible NOW)
         // --------------------------------------------------------
         TxJob* best = nullptr;
-        int64_t currentSlot = getNowMs() / 15000LL;
+        const int64_t currentSlot = txSlot;
 
         for (auto &j : txJobs) {
             // Serial.printf("[FT8] examining job id=%u QSO=%u parity=%d targetSlot=%lld cancelled=%d: %s\r\n",
@@ -266,11 +300,15 @@ void FT8_TX::taskLoop() {
             if (j.cancelled) continue;
 
             // not yet time → skip
-            if (j.targetSlot > currentSlot + 1){
+            if (j.targetSlot > txSlot){
                 // Serial.printf("[FT8] job id=%u not eligible yet (targetSlot=%lld currentSlot=%lld), skipping\r\n", j.id, j.targetSlot, currentSlot);
                 continue;
 
             } 
+
+            if (j.parity != 255 && (txSlot & 1) != j.parity) {
+                continue;
+            }
 
             if (!best || j.targetSlot < best->targetSlot) {
                 best = &j;
@@ -282,16 +320,21 @@ void FT8_TX::taskLoop() {
         // --------------------------------------------------------
         // 4) Enforce parity
         // --------------------------------------------------------
-        int64_t txSlot = currentSlot + 1;
+        // --------------------------------------------------------
+        // 5) RF starts 500 ms after the UTC slot boundary.
+        // --------------------------------------------------------
+        int64_t targetTimeMs = txSlot * kFt8SlotMs + kFt8TxStartOffsetMs;
 
-        if (best && best->parity != 255 && (txSlot & 1) != best->parity) {
-            Serial.printf("[FT8] job %u parity mismatch, skipping\r\n", best->id);
-            best = nullptr;
+        // Prepare the synthesizer and relay during the 500 ms decision
+        // window, but do not enable CLK2 (RF) until the absolute FT8 start.
+        if (best) {
+            best->baseFreq = ui_get_vfo_freq() + ui_get_ft8_offset();
+            best->transmitting = true;
+            transmitting = true;
+            si5351.setupPllForTx(best->baseFreq);
+            audioVolume = 0;
+            antFilters->setTx();
         }
-        // --------------------------------------------------------
-        // 5) Wait exact slot boundary (tight)
-        // --------------------------------------------------------
-        int64_t targetTimeMs = txSlot * 15000LL;
 
         while (true) {
             int64_t now = getNowMs();
@@ -308,22 +351,7 @@ void FT8_TX::taskLoop() {
         // 6) TRANSMIT (if job exists)
         // --------------------------------------------------------
         if (best) {
-
-            best->baseFreq = ui_get_vfo_freq() + ui_get_ft8_offset(); 
-            
-            // Serial.printf("[FT8] TX job %u: %s\r\n", best->id, best->message);
-            best ->transmitting = true; // Mark job as transmitting for UI purposes (not used in scheduling logic)
-
-            uint32_t startTime = esp_timer_get_time();
-
-            transmitting = true;
-
-            si5351.setupPllForTx(best->baseFreq);
-            //setRxAttFromUi(0);
-            //setTxBiasFromUi(ui_get_tx_bias());
-            audioVolume = 0;
-
-            antFilters->setTx();
+            const int64_t startTime = esp_timer_get_time();
             si5351.oe(0b00000111);
 
             for (int i = 0; i < 79; i++) {
@@ -334,8 +362,8 @@ void FT8_TX::taskLoop() {
                 si5351.freqb_fast(f);
 
                 while (true) {
-                    uint32_t now = esp_timer_get_time();
-                    uint32_t target = startTime + (i + 1) * symbolPeriodUs;
+                    const int64_t now = esp_timer_get_time();
+                    const int64_t target = startTime + (i + 1) * symbolPeriodUs;
 
                     if (now >= target) break;
 
@@ -419,13 +447,19 @@ void FT8_TX::taskLoop() {
             // Serial.printf("[FT8] idle slot\r\n");
         }
 
-        // --------------------------------------------------------
-        // 7) Answer a CQ if:
-        //       FT8 auto call is enabled, 
-        //       we are not currently transmitting 
-        //       and there are no pending jobs
-        // --------------------------------------------------------
-        if(ui_get_ft8_mode() == FT8_MODE_AUTO_CALL){
+        // Keep the original post-slot auto-CQ opportunity as well.  A job
+        // may have been pending at the boundary but become cancelled or
+        // complete after this slot's TX handling; in that case the boundary
+        // attempt above correctly deferred auto-CQ, while this pass can pick
+        // the best remaining CQ for a later compatible slot.
+        queueAutoReplyIfIdle();
+
+    }
+}
+
+void FT8_TX::queueAutoReplyIfIdle()
+{
+        if (ui_get_ft8_mode() == FT8_MODE_AUTO_CALL) {
             bool pendingJobs = false;
             for (auto &q : qsoManager.qso_list) {
                 TxJob * job = getNextPendingJob(q.qso_id); // check if there are pending jobs for this QSO to avoid replying to a CQ if we have already replied and are waiting for a response
@@ -462,6 +496,5 @@ void FT8_TX::taskLoop() {
                     }
                 }
             }
-        }    
-    }
+        }
 }

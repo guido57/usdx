@@ -57,6 +57,7 @@ public:
 private:
     static void taskEntry(void *param);
     void taskLoop();
+    void queueAutoReplyIfIdle();
     bool encodeMessage(const char *msg);
     
     SI5351 &si5351;
